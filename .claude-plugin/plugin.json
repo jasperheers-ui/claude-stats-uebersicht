@@ -1,0 +1,8 @@
+{
+  "name": "stats-uebersicht",
+  "version": "1.0.0",
+  "description": "Zeigt bei jeder neuen Session oben deine /stats-Übersicht (Tokens, Sessions, Streaks, Aktivität).",
+  "types": "./types/index.d.ts",
+  "license": "MIT",
+  "author": { "name": "Jasper" }
+}

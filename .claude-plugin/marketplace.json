@@ -1,0 +1,11 @@
+{
+  "name": "jasperheers-mods",
+  "owner": { "name": "Jasper" },
+  "plugins": [
+    {
+      "name": "stats-uebersicht",
+      "source": "./",
+      "description": "Zeigt bei jeder neuen Session deine /stats-Übersicht als Band über dem Eingabefeld."
+    }
+  ]
+}
