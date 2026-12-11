@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
-import type { Stats, Status } from '../types'
+import type { Live, MasterStatus, Stats, Status } from '../types'
 
 // Zeigt bei jedem Session-Start eine Übersicht wie /stats: als Band über dem
 // Eingabefeld und als Panel. Die Zahlen kommen aus den Session-Dateien
@@ -555,6 +555,183 @@ function sparkSvg(s: Stats) {
   return `<svg xmlns="http://www.w3.org/2000/svg" width="84" height="18" viewBox="0 0 84 18">${bars}</svg>`
 }
 
+// ---------- Live: Kontext, Limits, Cache (Claude Codes eigene Zahlen, kein Modell-Aufruf) ----------
+
+const live = atom({ plugin: 'stats-uebersicht', key: 'live' } as const, null, { shape: 'live-1' })
+const now = atom({ plugin: 'stats-uebersicht', key: 'now' } as const, 0)
+const master = atom({ plugin: 'stats-uebersicht', key: 'master' } as const, 'idle' as MasterStatus)
+const masterNote = atom({ plugin: 'stats-uebersicht', key: 'masterNote' } as const, '')
+const undoText = atom({ plugin: 'stats-uebersicht', key: 'undoText' } as const, '')
+
+function toLive(u: { context: any; rateLimits: any[]; promptCache?: any }): Live {
+  const rl = (kind: string) => u.rateLimits.find(r => r.kind === kind)
+  const five = rl('five_hour')
+  const seven = rl('seven_day')
+  return {
+    contextPercent: typeof u.context?.percent === 'number' ? u.context.percent : null,
+    contextTokens: typeof u.context?.tokens === 'number' ? u.context.tokens : null,
+    contextWindow: u.context?.window ?? 0,
+    fiveHour: five ? five.percentUsed : null,
+    fiveHourReset: five?.resetsAt ?? null,
+    sevenDay: seven ? seven.percentUsed : null,
+    sevenDayReset: seven?.resetsAt ?? null,
+    cacheExpiresAt: typeof u.promptCache?.expiresAt === 'number' ? u.promptCache.expiresAt : null,
+    cacheWarm: !!u.promptCache?.isWarm,
+  }
+}
+
+async function refreshLive($: any, from?: any) {
+  const u = from ?? (await $.session.usage())
+  const t = await $.clock.now()
+  await update($, live, () => toLive(u))
+  await update($, now, () => t)
+}
+
+/** Minuten, die der Cache noch warm ist; 0 = kalt */
+export function cacheMinutesLeft(l: Live | null, t: number): number {
+  if (!l || !l.cacheWarm || l.cacheExpiresAt === null) return 0
+  const ms = l.cacheExpiresAt - t
+  return ms > 0 ? Math.ceil(ms / 60000) : 0
+}
+
+const ringColor = (p: number | null) => (p === null ? '#5a6472' : p >= 90 ? '#ef5b5b' : p >= 75 ? '#f0b44c' : '#3b8beb')
+const pct = (p: number | null) => (p === null ? '–' : `${Math.round(p)} %`)
+const fmtReset = (iso: string | null) => {
+  if (!iso) return ''
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ''
+  const today = new Date()
+  const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`
+  return d.toDateString() === today.toDateString() ? `um ${hm}` : `${WEEKDAYS[d.getDay()]} ${hm}`
+}
+
+type Ring = { key: string; label: string; p: number | null; tip: string }
+
+function rings(l: Live | null): Ring[] {
+  const ctx = l?.contextPercent ?? null
+  return [
+    {
+      key: 'ctx',
+      label: 'Kontext',
+      p: ctx,
+      tip: l && l.contextTokens !== null ? `Kontext: ${fmtTokens(l.contextTokens)} von ${fmtTokens(l.contextWindow)} Tokens` : 'Kontext: noch keine Antwort in dieser Session',
+    },
+    { key: '5h', label: '5 Std.', p: l?.fiveHour ?? null, tip: `5-Stunden-Limit: ${pct(l?.fiveHour ?? null)} genutzt${l?.fiveHourReset ? `, neu ${fmtReset(l.fiveHourReset)}` : ''}` },
+    { key: '7d', label: '7 Tage', p: l?.sevenDay ?? null, tip: `7-Tage-Limit: ${pct(l?.sevenDay ?? null)} genutzt${l?.sevenDayReset ? `, neu ${fmtReset(l.sevenDayReset)}` : ''}` },
+  ]
+}
+
+const RING_W = 66
+/** Desktop: drei kleine Ringe, Prozent und Name rechts daneben */
+export function ringsSvg(l: Live | null) {
+  const H = 26
+  const r = 9
+  const c = 2 * Math.PI * r
+  const body = rings(l)
+    .map((g, i) => {
+      const x = i * RING_W
+      const cx = x + 11
+      const p = Math.max(0, Math.min(100, g.p ?? 0))
+      const dash = ((p / 100) * c).toFixed(2)
+      return (
+        `<g><title>${esc(g.tip)}</title>` +
+        `<circle class="track-r" cx="${cx}" cy="13" r="${r}" fill="none" stroke-width="3.5"/>` +
+        (g.p === null
+          ? ''
+          : `<circle class="arc" cx="${cx}" cy="13" r="${r}" fill="none" stroke="${ringColor(g.p)}" stroke-width="3.5" stroke-linecap="round" stroke-dasharray="${dash} ${c.toFixed(2)}" transform="rotate(-90 ${cx} 13)"/>`) +
+        `<text class="t" x="${x + 25}" y="12" font-size="11" font-weight="650">${esc(pct(g.p))}</text>` +
+        `<text class="d" x="${x + 25}" y="23" font-size="9">${esc(g.label)}</text></g>`
+      )
+    })
+    .join('')
+  const W = RING_W * 3 - 8
+  const style = `${SVG_STYLE}.track-r{stroke:#262b33}.arc{animation:fade .6s ease both}@media (prefers-color-scheme: light){.track-r{stroke:#e6ecf3}}`
+  return { svg: `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}"><style>${style}</style>${body}</svg>`, W, H }
+}
+
+/** Terminal: Viertelkreise als Ring-Ersatz */
+const ringGlyph = (p: number | null) => (p === null ? '○' : p < 12.5 ? '○' : p < 37.5 ? '◔' : p < 62.5 ? '◑' : p < 87.5 ? '◕' : '●')
+
+// ---------- Master-Prompt: der einzige Modell-Aufruf, nur auf Knopfdruck ----------
+
+export const MASTER_MODEL = 'sonnet'
+
+export const MASTER_SYSTEM = `Du schreibst Prompts für Claude Code um. Du bekommst einen Entwurf, den der Nutzer gleich an Claude schicken will.
+Mach daraus einen stärkeren, ehrgeizigeren Prompt:
+- Behalte Absicht, Fakten, Namen, Dateien, Links und Einschränkungen des Entwurfs genau bei. Erfinde keine Fakten, Dateien oder Anforderungen, die der Nutzer nicht gemeint haben kann.
+- Mach das Ziel klar und ehrgeizig: was am Ende fertig sein soll und woran man erkennt, dass es richtig gut ist (Qualitätsmaßstab, Definition von „fertig“).
+- Ergänze, wo es passt: Kontext, Schritte oder Prüfungen (testen, gegenchecken), Randfälle, gewünschtes Antwortformat.
+- Schreib in der Sprache des Entwurfs und in der Du-Form/Ansprache des Entwurfs. Kurz und klar statt aufgebläht; Listen nur, wo sie helfen.
+- Gib NUR den fertigen Prompt zurück: keine Einleitung, keine Erklärung, keine Anführungszeichen, kein Codeblock drumherum.`
+
+export function cleanReply(text: string) {
+  let t = text.trim()
+  const fence = /^```[a-zA-Z]*\n([\s\S]*?)\n```$/.exec(t)
+  if (fence) t = fence[1]!.trim()
+  return t
+}
+
+let isMastering = false
+
+async function masterPrompt($: any) {
+  if (isMastering) return
+  const box = await $.prompt.read()
+  const draft = (box.text ?? '').trim()
+  if (!draft) {
+    await update($, masterNote, () => 'Erst einen Entwurf ins Eingabefeld tippen')
+    return
+  }
+  isMastering = true
+  await update($, master, () => 'working' as MasterStatus)
+  await update($, masterNote, () => '')
+  try {
+    const r = await $.model.complete({
+      model: MASTER_MODEL,
+      system: MASTER_SYSTEM,
+      prompt: `Entwurf:\n<<<\n${draft}\n>>>`,
+      maxTokens: 3000,
+      timeoutMs: 120000,
+    })
+    if (!r.isAnswered) {
+      await update($, master, () => 'error' as MasterStatus)
+      await update($, masterNote, () => `Master-Prompt fehlgeschlagen (${r.reason}${r.status ? ` ${r.status}` : ''})`)
+      return
+    }
+    const better = cleanReply(r.text)
+    const nowBox = await $.prompt.read()
+    if ((nowBox.text ?? '').trim() !== draft) {
+      // Du hast inzwischen weitergetippt: nichts überschreiben
+      await update($, master, () => 'idle' as MasterStatus)
+      await update($, masterNote, () => 'Entwurf hat sich geändert, nichts ersetzt')
+      return
+    }
+    const filled = await $.prompt.fill({ text: better, mode: 'replace' })
+    if (!filled.isFilled && filled.refusal !== 'unanswered') {
+      await update($, master, () => 'error' as MasterStatus)
+      await update($, masterNote, () => 'Eingabefeld hat den Text nicht angenommen')
+      return
+    }
+    await update($, undoText, () => box.text)
+    await update($, master, () => 'idle' as MasterStatus)
+    await update($, masterNote, () => 'Neuer Prompt steht im Feld, erst lesen, dann senden')
+  } catch (err: any) {
+    await update($, master, () => 'error' as MasterStatus)
+    await update($, masterNote, () => `Master-Prompt fehlgeschlagen: ${String(err?.message ?? err)}`)
+  } finally {
+    isMastering = false
+  }
+}
+
+async function undoMaster($: any) {
+  const old = await read($, undoText)
+  if (!old) return
+  await $.prompt.fill({ text: old, mode: 'replace' })
+  await update($, undoText, () => '')
+  await update($, masterNote, () => 'Dein Entwurf ist zurück')
+}
+
+let ticker: { cancel?: () => void } | null = null
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({
@@ -562,6 +739,32 @@ export const register: Register = on => {
       description: 'Klappt deine /stats-Übersicht über dem Eingabefeld auf (und aktualisiert sie)',
     })
     void refresh($)
+    void refreshLive($).catch(() => undefined)
+    // Uhr für die Cache-Minuten: alle 20 s neu zeichnen (liest nur die Uhr)
+    try {
+      ticker?.cancel?.()
+      ticker = $.clock.every(20000, () => {
+        void $.clock.now().then((t: number) => update($, now, () => t)).catch(() => undefined)
+      }) as any
+    } catch {
+      ticker = null // ohne Uhr zählen die Minuten bei der nächsten Antwort weiter
+    }
+    return next(e)
+  })
+
+  // Claude Code meldet neue Zahlen nach jeder Antwort und wenn sich ein Limit bewegt
+  on('session.measure', async ($, e, next) => {
+    await refreshLive($, e).catch(() => undefined)
+    return next(e)
+  })
+
+  // Neuer Prompt abgeschickt: „Zurück“ gilt nicht mehr
+  on('prompt.submit', async ($, e, next) => {
+    try {
+      await Promise.all([update($, undoText, () => ''), update($, masterNote, () => '')])
+    } catch {
+      // nie das Abschicken blockieren
+    }
     return next(e)
   })
 
@@ -581,15 +784,46 @@ export const register: Register = on => {
     const { Box, Text, Button } = ui
     const fav = s?.models[0]
     const summary = s
-      ? `${fmtTokens(s.totalTokens)} Tokens · ${s.sessions} Sessions · Serie ${s.currentStreak} (Rekord ${s.longestStreak}) · ${s.activeDays} aktive Tage${fav ? ` · ${prettyModel(fav.model)}` : ''}`
+      ? `${fmtTokens(s.totalTokens)} Tokens${fav ? ` · ${prettyModel(fav.model)}` : ''}`
       : st === 'error'
         ? 'Stats konnten nicht gelesen werden'
         : 'Stats werden gelesen …'
     const toggle = <Button key="toggle" label={open ? 'Weniger' : 'Details'} onPress={() => update($, isExpanded, v => !v)} />
-    const again = <Button key="refresh" label={st === 'loading' ? 'Lädt …' : 'Aktualisieren'} onPress={() => refresh($)} />
+
+    // Live-Zeile: Ringe, Cache, Master-Prompt
+    const l = await read($, live)
+    const t = (await read($, now)) || (await $.clock.now().catch(() => 0))
+    const mst = await read($, master)
+    const note = await read($, masterNote)
+    const undo = await read($, undoText)
+    const left = cacheMinutesLeft(l, t)
+    const cacheText = left > 0 ? `Cache warm ${left} Min.` : 'Cache kalt'
+    const cacheColor = left > 0 ? (left <= 5 ? '#f0b44c' : '#5cc98a') : '#8a93a0'
+    const masterBtn = (
+      <Button key="master" label={mst === 'working' ? 'Master-Prompt läuft …' : 'Master-Prompt'} onPress={() => masterPrompt($)} />
+    )
+    const undoBtn = undo ? <Button key="undo" label="Zurück" onPress={() => undoMaster($)} /> : null
+    const noteText = note ? <Text color={mst === 'error' ? '#ef5b5b' : undefined} dimColor={mst !== 'error'}>{note}</Text> : null
 
     if (e.surface === 'desktop') {
       const { Svg } = ui as any
+      const ring = ringsSvg(l)
+      // Was nicht in die Zeile passt, fällt weg (erst Modell, dann Verlauf, dann Tokens), statt umzubrechen
+      const px = (chars: number) => Math.ceil(chars * 7.4)
+      const GAP = 16
+      const tokText = s ? `${fmtTokens(s.totalTokens)} Tokens` : ''
+      const modelText = fav ? prettyModel(fav.model) : ''
+      const btn = (label: string) => px(label.length) + 26 + GAP
+      let used =
+        ring.W + GAP + px(cacheText.length + 2) + GAP +
+        btn(mst === 'working' ? 'Master-Prompt läuft …' : 'Master-Prompt') + btn(open ? 'Weniger' : 'Details') +
+        (undo ? btn('Zurück') : 0) + (note ? px(note.length) + GAP : 0)
+      const room = Math.round(e.props.bodyColumns * 7.6)
+      const take = (w: number, ok: boolean) => (ok && used + w <= room ? ((used += w), true) : false)
+      const fit = { tokens: false, spark: false, model: false }
+      fit.tokens = take(px(tokText.length) + GAP, !open && !!s)
+      fit.spark = take(84 + GAP, fit.tokens)
+      fit.model = take(px(modelText.length) + GAP, fit.tokens && !!modelText)
       const dash = open && s ? statsSvg(s, { width: Math.round(e.props.bodyColumns * 7.6), height: 196 }) : null
       return (
         <Box flexDirection="column" rowGap={1}>
@@ -602,14 +836,22 @@ export const register: Register = on => {
               <Svg key="dash-tok" source={dash.tok} width={dash.tokW} height={dash.H} alt="Tokens nach Art und Modell" />
             </Box>
           )}
-          <Box flexDirection="row" columnGap={1} alignItems="center" flexWrap="wrap">
-            <Text color="#3b8beb" bold>● Deine Stats</Text>
-            {!open && s && <Text bold>{`${fmtTokens(s.totalTokens)} Tokens`}</Text>}
-            {!open && s && s.currentStreak > 0 && <Text color="#8cc8ff">{`🔥 ${s.currentStreak} ${s.currentStreak === 1 ? 'Tag' : 'Tage'} Serie`}</Text>}
-            {!open && s && <Svg key="spark" source={sparkSvg(s)} width={84} height={18} alt="Aktivität der letzten 14 Tage" />}
-            {!open && <Text dimColor>{s ? `${s.sessions} Sessions · ${s.activeDays} aktive Tage${fav ? ` · ${prettyModel(fav.model)}` : ''}` : summary}</Text>}
+          <Box flexDirection="row" width="100%" justifyContent="space-between" alignItems="center" flexWrap="nowrap">
+          <Box flexDirection="row" columnGap={2} alignItems="center" flexWrap="nowrap">
+            <Svg key="rings" source={ring.svg} width={ring.W} height={ring.H} alt={rings(l).map(g => g.tip).join(' · ')} isInteractive />
+            <Text color={cacheColor}>{`${left > 0 ? '●' : '○'} ${cacheText}`}</Text>
+            {fit.tokens && <Text bold>{tokText}</Text>}
+            {fit.spark && s && <Svg key="spark" source={sparkSvg(s)} width={84} height={18} alt="Aktivität der letzten 14 Tage" />}
+            {fit.model && <Text dimColor>{modelText}</Text>}
+            {!s && st !== 'ready' && <Text dimColor>{summary}</Text>}
+            {noteText}
+          </Box>
+          {/* rechts fest: „Details“ und „Weniger“ liegen an derselben Stelle */}
+          <Box flexDirection="row" columnGap={2} alignItems="center" flexShrink={0}>
+            {masterBtn}
+            {undoBtn}
             {toggle}
-            {open && again}
+          </Box>
           </Box>
         </Box>
       )
@@ -618,11 +860,24 @@ export const register: Register = on => {
     return (
       <Box flexDirection="column">
         {open && s && Details({ ui, s, columns: e.props.bodyColumns, roomy: e.props.maxRows > 10 })}
-        <Box flexDirection="row" columnGap={1} alignItems="center" flexWrap="wrap">
-          <Text color="#3b8beb" bold>Deine Stats</Text>
+        <Box flexDirection="row" width="100%" justifyContent="space-between" alignItems="center">
+        <Box flexDirection="row" columnGap={2} alignItems="center" flexWrap="wrap" flexShrink={1}>
+          {rings(l).map(g => (
+            <Text key={g.key}>
+              <Text color={ringColor(g.p)}>{ringGlyph(g.p)}</Text>
+              <Text dimColor>{` ${g.label} `}</Text>
+              <Text bold>{pct(g.p)}</Text>
+            </Text>
+          ))}
+          <Text color={cacheColor}>{cacheText}</Text>
           {!open && <Text dimColor>{summary}</Text>}
+          {noteText}
+        </Box>
+        <Box flexDirection="row" columnGap={1} alignItems="center" flexShrink={0}>
+          {masterBtn}
+          {undoBtn}
           {toggle}
-          {open && again}
+        </Box>
         </Box>
       </Box>
     )

@@ -2,11 +2,12 @@
 
 Ein Mod für Claude Code, auch für den Code-Tab der Claude-Desktop-App. Bei jeder neuen Session zeigt er deine Nutzung wie `/stats` als Band über dem Eingabefeld.
 
-- **Eingeklappt:** Tokens gesamt, aktuelle Serie und ein Mini-Verlauf der letzten 14 Tage.
+- **Eine Zeile über dem Eingabefeld:** drei Ringe (Kontextfenster, 5-Stunden-Limit, 7-Tage-Limit; blau, ab 75 % gelb, ab 90 % rot), ob der Prompt-Cache noch warm ist und wie lange, Tokens gesamt, Mini-Verlauf der letzten 14 Tage und Lieblingsmodell.
+- **„Master-Prompt“** schreibt deinen Entwurf im Eingabefeld zu einem stärkeren Prompt um und legt ihn zurück ins Feld (abgeschickt wird nichts). „Zurück“ holt den Entwurf wieder. Nur dieser Knopf kostet etwas: einen Sonnet-Aufruf, der zu deinem Limit zählt.
 - **„Details“** klappt das Band nach oben auf. Links ist eine Aktivitäts-Heatmap (mit Tooltips beim Drüberfahren), in der Mitte Tokens gesamt und deine Kennzahlen (Sessions, längste Session, Serien, aktive Tage, aktivster Tag), rechts die Tokens nach Art und Modell. „Weniger“ klappt es wieder zu.
 - **`/stats-uebersicht`** klappt die Details auf und rechnet neu.
 
-Die Zahlen werden lokal aus deinen Session-Dateien unter `~/.claude/projects` berechnet, so wie die Statistik der App zählt: nur Sessions, die du selbst gestartet hast, Tokens inklusive Cache. Es wird nichts verschickt.
+Die Zahlen werden lokal aus deinen Session-Dateien unter `~/.claude/projects` berechnet, so wie die Statistik der App zählt: nur Sessions, die du selbst gestartet hast, Tokens inklusive Cache. Ringe und Cache-Anzeige kommen aus Claude Codes eigenen Werten. Es wird nichts verschickt, außer beim Master-Prompt-Knopf.
 
 ## Installieren
 

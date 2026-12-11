@@ -83,12 +83,10 @@ test('Terminal: Band zählt wie die App und klappt mit „Details“ nach oben a
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   const ui = await $.ui.mount(BAND('terminal'))
   const line = await ui.find({ type: 'Text', text: /Tokens ·/ })
-  // Eingabe 1115 + Ausgabe 95 + Cache 1000 = 2210; c.jsonl zählt nicht; Aktivität nur Haupt-Sessions
-  expect(line?.text).toContain('2,2k Tokens')
-  expect(line?.text).toContain('2 Sessions')
-  expect(line?.text).toContain('Serie 2')
-  expect(line?.text).toContain('2 aktive Tage')
-  expect(line?.text).toContain('Opus 5.5')
+  // Eingabe 1115 + Ausgabe 95 + Cache 1000 = 2210; c.jsonl zählt nicht
+  expect(line?.text).toBe('2,2k Tokens · Opus 5.5')
+  // seit 1.2 nicht mehr im Band: Titel, Serie, Sessions, aktive Tage
+  expect(await ui.find({ type: 'Text', text: /Deine Stats|Sessions|aktive Tage|Serie/ })).toBeFalsy()
   await ui.press({ key: 'toggle' })
   expect((await ui.find({ type: 'Text', text: /^Cache-Lesen$/ }))?.text).toBe('Cache-Lesen')
   expect((await ui.find({ type: 'Text', text: /^Mo ■/ }))?.text).toContain('■')
@@ -104,7 +102,7 @@ test('Desktop: Grafik mit Heatmap, großer Zahl und Token-Balken', async ($, on)
   const ui = await $.ui.mount(BAND('desktop', 104))
   // eingeklappt: Zahl, Serie, Mini-Verlauf
   expect((await ui.find({ type: 'Text', text: /Tokens$/ }))?.text).toBe('2,2k Tokens')
-  expect((await ui.find({ type: 'Text', text: /Serie$/ }))?.text).toContain('2 Tage')
+  expect(await ui.find({ type: 'Text', text: /Deine Stats|Sessions|aktive Tage|Serie/ })).toBeFalsy()
   expect(await svgOf(ui)).toContain('width="84"')
 
   await ui.press({ key: 'toggle' })
@@ -118,7 +116,8 @@ test('Desktop: Grafik mit Heatmap, großer Zahl und Token-Balken', async ($, on)
   // Haiku hat 1000 von 2210 Tokens (45 %) und bleibt sichtbar
   expect(dash).toContain('Haiku 5.5')
   // fünf Teile (Heatmap | Linie | Kennzahlen | Linie | Tokens), zusammen nicht breiter als das Band
-  const widths = [...dash.matchAll(/<svg [^>]*width="(\d+)"/g)].map(m => Number(m[1]))
+  // plus die Ringe-Zeile (seit 1.1), die nicht zur Übersicht zählt
+  const widths = [...dash.matchAll(/<svg [^>]*width="(\d+)"/g)].map(m => Number(m[1])).filter(w => w !== 190)
   expect(widths).toHaveLength(5)
   expect(widths.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(104 * 7.6)
   await ui.press({ key: 'toggle' })
@@ -176,4 +175,105 @@ test('Modelle unter 1 % werden ausgeblendet', async ($, on) => {
   expect(await t.find({ type: 'Text', text: /^Haiku 5\.5$/ })).toBeFalsy()
   expect((await t.find({ type: 'Text', text: /^Opus 5\.5$/ }))?.text).toBe('Opus 5.5')
   await t.unmount()
+})
+
+// ---------- Version 1.1: Ringe, Cache, Master-Prompt ----------
+
+const T0 = 1_800_000_000_000
+
+function serveLive(on: any, opts: { cacheLeftMs?: number; reply?: string; draft?: string } = {}) {
+  const box = { text: opts.draft ?? '', cursor: 0 }
+  const calls: any[] = []
+  on('clock.now', () => ({ value: T0 }))
+  on('session.usage', () => ({
+    value: {
+      startedAt: T0 - 1000,
+      context: { tokens: 84_000, window: 200_000, percent: 42 },
+      rateLimits: [
+        { kind: 'five_hour', percentUsed: 18, resetsAt: new Date(T0 + 3600_000).toISOString() },
+        { kind: 'seven_day', percentUsed: 91.5 },
+      ],
+      promptCache: opts.cacheLeftMs === undefined ? undefined : { isWarm: opts.cacheLeftMs > 0, expiresAt: T0 + opts.cacheLeftMs, ttl: '1h' },
+    },
+  }))
+  on('prompt.read', () => ({ value: { ...box } }))
+  on('prompt.fill', (_: any, e: any) => {
+    box.text = e.text
+    return { isFilled: true, text: box.text, cursor: box.text.length }
+  })
+  on('model.complete', (_: any, e: any) => {
+    calls.push(e)
+    return { value: { isAnswered: true, text: opts.reply ?? 'BESSER', usage: {}, model: 'claude-sonnet-5' } }
+  })
+  return { box, calls }
+}
+
+test('Terminal: Ringe für Kontext, 5 Std. und 7 Tage, Cache warm mit Minuten', async ($, on) => {
+  serve(on, BASE)
+  const { calls } = serveLive(on, { cacheLeftMs: 47 * 60000 - 5000 })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const ui = await $.ui.mount(BAND('terminal'))
+  expect((await ui.find({ type: 'Text', text: /^42 %$/ }))?.text).toBe('42 %')
+  expect((await ui.find({ type: 'Text', text: /^18 %$/ }))?.text).toBe('18 %')
+  expect((await ui.find({ type: 'Text', text: /^92 %$/ }))?.text).toBe('92 %')
+  expect((await ui.find({ type: 'Text', text: /Cache warm/ }))?.text).toBe('Cache warm 47 Min.')
+  // reine Anzeige: kein Modell-Aufruf
+  expect(calls).toHaveLength(0)
+  await ui.unmount()
+})
+
+test('Cache kalt, wenn nichts mehr gecacht ist', async ($, on) => {
+  serve(on, BASE)
+  serveLive(on, { cacheLeftMs: 0 })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const ui = await $.ui.mount(BAND('terminal'))
+  expect((await ui.find({ type: 'Text', text: /^Cache kalt$/ }))?.text).toBe('Cache kalt')
+  await ui.unmount()
+})
+
+test('Desktop: Ringe als Grafik, Master-Prompt ersetzt den Entwurf, Zurück holt ihn wieder', async ($, on) => {
+  serve(on, BASE)
+  const live = serveLive(on, { cacheLeftMs: 10 * 60000, draft: 'mach die seite schöner', reply: '```\nBau die Startseite neu: klarer Aufbau, getestet am Handy.\n```' })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const ui = await $.ui.mount(BAND('desktop', 120))
+  const svg = await svgOf(ui)
+  expect(svg).toContain('stroke-dasharray')
+  expect(svg).toContain('>42 %<')
+  expect(svg).toContain('7-Tage-Limit: 92 % genutzt')
+  expect((await ui.find({ type: 'Text', text: /Cache warm/ }))?.text).toContain('10 Min.')
+
+  await ui.press({ key: 'master' })
+  expect(live.calls).toHaveLength(1)
+  expect(live.calls[0].prompt).toContain('mach die seite schöner')
+  expect(live.box.text).toBe('Bau die Startseite neu: klarer Aufbau, getestet am Handy.')
+  expect((await ui.find({ type: 'Text', text: /erst lesen/ }))?.text).toContain('Neuer Prompt')
+
+  await ui.press({ key: 'undo' })
+  expect(live.box.text).toBe('mach die seite schöner')
+  await ui.unmount()
+})
+
+test('Master-Prompt mit leerem Feld ruft kein Modell auf', async ($, on) => {
+  serve(on, BASE)
+  const live = serveLive(on, { draft: '   ' })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const ui = await $.ui.mount(BAND('terminal'))
+  await ui.press({ key: 'master' })
+  expect(live.calls).toHaveLength(0)
+  expect((await ui.find({ type: 'Text', text: /Entwurf ins Eingabefeld/ }))?.text).toBeTruthy()
+  await ui.unmount()
+})
+
+test('Desktop schmal: alles bleibt in einer Zeile, Extras fallen weg', async ($, on) => {
+  serve(on, BASE)
+  serveLive(on, { cacheLeftMs: 60 * 60000 })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const wide = await $.ui.mount(BAND('desktop', 140))
+  expect((await wide.find({ type: 'Text', text: /Tokens$/ }))?.text).toBe('2,2k Tokens')
+  expect((await wide.find({ type: 'Text', text: /^Opus 5\.5$/ }))?.text).toBe('Opus 5.5')
+  await wide.unmount()
+  const narrow = await $.ui.mount(BAND('desktop', 80))
+  expect(await narrow.find({ type: 'Text', text: /^Opus 5\.5$/ })).toBeFalsy()
+  expect((await narrow.find({ type: 'Text', text: /Cache warm 60 Min\./ }))?.text).toBeTruthy()
+  await narrow.unmount()
 })

@@ -1,8 +1,10 @@
 {
   "name": "stats-uebersicht",
-  "version": "1.0.0",
-  "description": "Zeigt bei jeder neuen Session oben deine /stats-Übersicht (Tokens, Sessions, Streaks, Aktivität).",
+  "version": "1.2.3",
+  "description": "Band über dem Eingabefeld: /stats-Übersicht, Ringe für Kontext und 5-Std./7-Tage-Limit, Prompt-Cache warm/kalt und ein Master-Prompt-Knopf.",
   "types": "./types/index.d.ts",
   "license": "MIT",
-  "author": { "name": "Jasper" }
+  "author": {
+    "name": "Jasper"
+  }
 }

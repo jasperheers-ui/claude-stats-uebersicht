@@ -20,6 +20,24 @@ export type Stats = {
 
 export type Status = 'idle' | 'loading' | 'ready' | 'error'
 
+/** Claude Codes eigene Zahlen ($.session.usage / session.measure), ohne Modell-Aufruf */
+export type Live = {
+  /** Kontextfenster belegt, 0–100; null vor der ersten Antwort */
+  contextPercent: number | null
+  contextTokens: number | null
+  contextWindow: number
+  /** 5-Stunden-Limit, 0–100; null ohne Abo-Werte */
+  fiveHour: number | null
+  fiveHourReset: string | null
+  sevenDay: number | null
+  sevenDayReset: string | null
+  /** Prompt-Cache: Ablauf in ms (Uhr von $.clock), null wenn nichts im Cache */
+  cacheExpiresAt: number | null
+  cacheWarm: boolean
+}
+
+export type MasterStatus = 'idle' | 'working' | 'error'
+
 declare module 'claude-code' {
   interface PluginState {
     'stats-uebersicht': {
@@ -27,6 +45,12 @@ declare module 'claude-code' {
       status: Status
       error: string
       isExpanded: boolean
+      live: Shaped<Live | null>
+      now: number
+      master: MasterStatus
+      masterNote: string
+      /** dein Entwurf vor dem Master-Prompt, für „Zurück“ */
+      undoText: string
     }
   }
 }
